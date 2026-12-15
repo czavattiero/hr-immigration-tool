@@ -361,8 +361,6 @@ textarea.field-input{resize:vertical;min-height:76px;line-height:1.6}
 .condition-select{flex:1;min-width:120px;border:1.5px solid var(--border2);border-radius:6px;padding:7px 9px;font-family:"DM Sans",sans-serif;font-size:13px;color:var(--ink);background:#fff;outline:none}
 .condition-select:focus{border-color:var(--red)}
 .condition-select[multiple]{padding:4px 6px;min-height:72px;resize:vertical}
-.condition-select option{color:#1a0a0a;background:#fff}
-.condition-select option:checked{background:var(--red);color:#fff}
 .condition-label{font-size:12px;color:var(--ink3);white-space:nowrap}
 .condition-and-label{font-size:11px;font-weight:700;color:var(--darkred);text-transform:uppercase;letter-spacing:.08em;padding:2px 0 2px 2px;opacity:.8}
 .condition-op-select{font-family:"DM Sans",sans-serif;font-size:12px;font-weight:600;border:1.5px solid var(--border2);border-radius:5px;padding:2px 22px 2px 7px;color:var(--darkred);background:#fff;outline:none;cursor:pointer;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%238a6060' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 5px center;margin:0 4px;vertical-align:middle}
@@ -4773,126 +4771,66 @@ function EVL_build(){
     return isNaN(dt.getTime()) ? 0 : dt.getTime();
   }
 
-  var trueHireActions   = ['Hire','Rehire'];
-  var movementActions   = ['Job Movements','Transfer','Promotion','Demotion','Lateral',
-                           'Promotion within staff group','Demotion within staff group'];
-  var allStartActions   = trueHireActions.concat(movementActions);
-  var actKey    = rowKeys.find(function(k){ return ['Action','Actn','ACTION'].indexOf(k)>=0; });
+  var hireActions = ['Hire','Rehire'];
+  var actKey = rowKeys.find(function(k){ return ['Action','Actn','ACTION'].indexOf(k)>=0; });
   var reasonKey = rowKeys.find(function(k){ return ['Reason','Actn Reason'].indexOf(k)>=0; });
-  var emplRecKey= rowKeys.find(function(k){ var n=k.toLowerCase().replace(/\s/g,''); return n==='emplrecord'||n==='emplrcd'||n==='record'; });
-
-  // Helper: pick the best start date for an anchor row.
-  // For movements/promotions the Eff Date is the real start of that role;
-  // for Hire/Rehire we use Last Start.
-  function anchorStartDate(r){
-    var action = actKey ? String(r[actKey]||'') : '';
-    if(movementActions.indexOf(action) >= 0){
-      var ed = col(r,['Eff Date','Effective Date','Eff Dt']);
-      if(ed) return ed;
-    }
-    return col(r,['Last Start','Start Date','Hire Date','Last Start Date']);
-  }
-
-  // Collect anchor rows (one per distinct position period)
-  var anchorRows = myRows.filter(function(r){
-    var action = actKey ? String(r[actKey]||'') : '';
-    if(allStartActions.indexOf(action) < 0) return false;
-    var reason = reasonKey ? String(r[reasonKey]||'') : '';
-    if(reason === 'Appointment Cancelled') return false;
-    return true;
-  });
-
-  // Sort anchors chronologically by their effective start date
-  anchorRows.sort(function(a,b){
-    return EVL_dateNum(anchorStartDate(a)) - EVL_dateNum(anchorStartDate(b));
-  });
+  var emplRecKey = rowKeys.find(function(k){ var n=k.toLowerCase().replace(/\s/g,''); return n==='emplrecord'||n==='emplrcd'||n==='record'; });
 
   EVL_periods = [];
+  myRows.forEach(function(hireRow){
+    var action = actKey ? String(hireRow[actKey]||'') : '';
+    if(hireActions.indexOf(action) < 0) return;
+    var reason = reasonKey ? String(hireRow[reasonKey]||'') : '';
+    if(reason === 'Appointment Cancelled') return;
 
-  anchorRows.forEach(function(hireRow, anchorIdx){
-    var hireRecord   = emplRecKey ? String(hireRow[emplRecKey]||'') : '';
-    var hirePosition = col(hireRow,['Position Descr','Job Code Descr','Business Title','Job Title','Position']);
-    var startDate    = anchorStartDate(hireRow);
-    var startNum     = EVL_dateNum(startDate);
-    var emplType     = col(hireRow,['Empl Type','EmplType','Employment Type','Empl Typ']);
+    var emplType = col(hireRow,['Empl Type','EmplType','Employment Type','Empl Typ']);
+    var startDate = col(hireRow,['Last Start','Start Date','Hire Date','Last Start Date']);
 
-    // Find the next anchor on the SAME empl record (for end-date capping of non-terminated positions)
-    var nextAnchorStartNum = 0;
-    for(var ni = anchorIdx + 1; ni < anchorRows.length; ni++){
-      var nr = anchorRows[ni];
-      var nRec = emplRecKey ? String(nr[emplRecKey]||'') : '';
-      if(!hireRecord || !nRec || nRec === hireRecord){
-        nextAnchorStartNum = EVL_dateNum(anchorStartDate(nr));
-        break;
-      }
+    // End date: find the most recent Expected End Date across all rows with the same Last Start
+    // (Data Change/Extension rows update the end date; the hire row may have an earlier one)
+    var hireStartDate = col(hireRow,['Last Start','Start Date','Hire Date','Last Start Date']);
+    var hireStartNum = EVL_dateNum(hireStartDate);
+    var endDateRows = myRows.filter(function(r){
+      var rStart = col(r,['Last Start','Start Date','Hire Date','Last Start Date']);
+      return hireStartNum > 0 && EVL_dateNum(rStart) === hireStartNum &&
+             col(r,['Expected End Date','Exp End Date','End Date','Expected End']) !== '';
+    });
+    var endDate = col(hireRow,['Expected End Date','Exp End Date','End Date','Expected End']);
+    if(endDateRows.length > 0){
+      // Pick the row with the most recent Eff Date — that has the latest/current end date
+      endDateRows.sort(function(a,b){
+        return EVL_dateNum(col(b,['Eff Date','Effective Date','Eff Dt'])) -
+               EVL_dateNum(col(a,['Eff Date','Effective Date','Eff Dt']));
+      });
+      endDate = col(endDateRows[0],['Expected End Date','Exp End Date','End Date','Expected End']);
     }
 
+    // Find the latest comp rate for this Empl Record across ALL rows (not just Hire/Rehire)
+    // Look for all rows with the same Empl Record, pick the one with the latest Eff Date
+    // that has a comp rate value
+    var thisRecord = emplRecKey ? String(hireRow[emplRecKey]||'') : '';
     var compRate = col(hireRow,['Current Comp Rate','Comp Rate','Rate','Salary','Compensation Rate']);
     var compFreq = col(hireRow,['Comp Freq','Frequency','Comp Frequency','Pay Freq']);
-
-    // Rows that belong to this position period:
-    // same Empl Record, Position Descr matches (when present), Eff Date >= startNum,
-    // and Eff Date < nextAnchorStartNum (if there is a next period on this record)
-    function periodRows(){
-      return myRows.filter(function(r){
-        if(hireRecord && emplRecKey && String(r[emplRecKey]||'') !== hireRecord) return false;
-        var rEffNum = EVL_dateNum(col(r,['Eff Date','Effective Date','Eff Dt']));
-        if(startNum > 0 && rEffNum > 0 && rEffNum < startNum) return false;
-        if(nextAnchorStartNum > 0 && rEffNum >= nextAnchorStartNum) return false;
-        var rPos = col(r,['Position Descr','Job Code Descr','Business Title','Job Title','Position']);
-        if(hirePosition && rPos !== '' && rPos !== hirePosition) return false;
-        return true;
+    if(thisRecord && emplRecKey){
+      // Get all rows for this Empl Record that have a comp rate
+      var recordRows = myRows.filter(function(r){
+        return String(r[emplRecKey]||'') === thisRecord &&
+               col(r,['Current Comp Rate','Comp Rate','Rate','Salary','Compensation Rate']) !== '';
       });
-    }
-
-    // Term Date rows in this period
-    var termRows = periodRows().filter(function(r){
-      return col(r,['Term Date','Termination Date','Term Dt']) !== '';
-    });
-
-    var endDate = '';
-    if(termRows.length > 0){
-      termRows.sort(function(a,b){
-        return EVL_dateNum(col(b,['Term Date','Termination Date','Term Dt'])) -
-               EVL_dateNum(col(a,['Term Date','Termination Date','Term Dt']));
-      });
-      var termRow = termRows[0];
-      endDate = col(termRow,['Term Date','Termination Date','Term Dt']);
-      var termRate = col(termRow,['Current Comp Rate','Comp Rate','Rate','Salary','Compensation Rate']);
-      if(termRate !== ''){ compRate = termRate; compFreq = col(termRow,['Comp Freq','Frequency','Comp Frequency','Pay Freq']) || compFreq; }
-    } else {
-      // Active / mid-career: use Expected End Date if present
-      var allP = periodRows();
-      var expEndRows = allP.filter(function(r){
-        return col(r,['Expected End Date','Exp End Date','End Date','Expected End']) !== '';
-      });
-      endDate = col(hireRow,['Expected End Date','Exp End Date','End Date','Expected End']);
-      if(expEndRows.length > 0){
-        expEndRows.sort(function(a,b){
+      if(recordRows.length > 0){
+        // Use the most recent comp rate (row with the latest Eff Date)
+        recordRows.sort(function(a,b){
           return EVL_dateNum(col(b,['Eff Date','Effective Date','Eff Dt'])) -
                  EVL_dateNum(col(a,['Eff Date','Effective Date','Eff Dt']));
         });
-        endDate = col(expEndRows[0],['Expected End Date','Exp End Date','End Date','Expected End']);
-      }
-      // Most recent comp rate in this period (by Eff Date, row order as tiebreaker)
-      var rateRows = allP.filter(function(r){
-        return col(r,['Current Comp Rate','Comp Rate','Rate','Salary','Compensation Rate']) !== '';
-      });
-      if(rateRows.length > 0){
-        rateRows.sort(function(a,b){
-          var da = EVL_dateNum(col(a,['Eff Date','Effective Date','Eff Dt']));
-          var db = EVL_dateNum(col(b,['Eff Date','Effective Date','Eff Dt']));
-          if(db !== da) return db - da;
-          return myRows.indexOf(b) - myRows.indexOf(a);
-        });
-        compRate = col(rateRows[0],['Current Comp Rate','Comp Rate','Rate','Salary','Compensation Rate']);
-        compFreq = col(rateRows[0],['Comp Freq','Frequency','Comp Frequency','Pay Freq']) || compFreq;
+        compRate = col(recordRows[0],['Current Comp Rate','Comp Rate','Rate','Salary','Compensation Rate']);
+        compFreq = col(recordRows[0],['Comp Freq','Frequency','Comp Frequency','Pay Freq']) || compFreq;
       }
     }
 
     EVL_periods.push({
       emplRecord:       col(hireRow,['Empl Record','EmplRecord','Empl Rcd','Record']),
-      position:         col(hireRow,['Position Descr','Job Code Descr','Business Title','Job Title','Position','Title']),
+      position:         col(hireRow,['Business Title','Job Title','Position','Title']),
       noc:              col(hireRow,['NOC','NOC Code','Noc']),
       faculty:          col(hireRow,['Faculty/Unit','Faculty','Unit','Dept Group']),
       department:       col(hireRow,['Department','Dept','Dept Name']),
@@ -4909,7 +4847,7 @@ function EVL_build(){
 
   if(!EVL_periods.length){
     var debugActions=[...new Set(myRows.map(function(r){ return String(r[actKey]||'(no action)'); }))].join(', ');
-    if(errEl) errEl.textContent='No position rows found. Actions in file: '+debugActions;
+    if(errEl) errEl.textContent='No Hire/Rehire rows found. Actions in file: '+debugActions;
     return;
   }
 
@@ -4980,23 +4918,10 @@ function EVL_renderPreview(){
       hasStarNote = true;
     }
 
-    var freqLabel = String(p.compFreq||'').replace(/\bDefault\b/i,'').replace(/\bNA\b/,'').trim();
-    if(/annual/i.test(p.compFreq)) freqLabel = 'year';
-    else if(/hourly/i.test(p.compFreq)) freqLabel = '';
-    else if(/monthly/i.test(p.compFreq)) freqLabel = 'month';
-    var payDisplay = p.compRate
-      ? (String(p.emplType||'').trim() === 'Hourly' || /hourly/i.test(p.compFreq)
-          ? '$'+Number(p.compRate).toFixed(2)+'/hr'
-          : '$'+Number(p.compRate).toFixed(2)+(freqLabel ? '/'+freqLabel : ''))
-      : '';
-    var empStatus = p.employmentStatus || '';
-    var hpw = parseFloat(p.hoursPerWeek) || 0;
-    if(String(p.emplType||'').trim() === 'Hourly' || (hpw > 0 && hpw < 30)){
-      empStatus = 'Part-Time';
-    }
+    var payDisplay = p.compRate ? (p.compFreq === 'Hourly' ? '$'+Number(p.compRate).toFixed(2)+'/hr' : '$'+Number(p.compRate).toFixed(2)+'/'+p.compFreq) : '';
     var vals = [
       p.position, p.noc, p.faculty, p.department,
-      empStatus, hoursCell,
+      p.employmentStatus, hoursCell,
       EVL_formatDate(p.startDate), EVL_formatDate(p.endDate),
       payDisplay, benefitCell
     ];
@@ -5021,7 +4946,7 @@ function EVL_renderPreview(){
   }
   if(hasHourly){
     EVL_periods.filter(function(p){ return String(p.emplType||'').trim() === 'Hourly'; }).forEach(function(p){
-      var totalHours = EVL_calcHours(p.startDate, p.endDate);
+      var totalHours = EVL_calcHours();
       var periodText = p.endDate
         ? 'For the period of ' + EVL_formatDate(p.startDate) + ' to ' + EVL_formatDate(p.endDate)
         : 'Since ' + EVL_formatDate(p.startDate);
@@ -5033,22 +4958,8 @@ function EVL_renderPreview(){
   }
 }
 
-// EVL_dateNum is defined inside EVL_build() and not visible here.
-// This top-level copy is used by EVL_calcHours().
-function EVL_dateNumGlobal(d){
-  if(!d && d !== 0) return 0;
-  var n = parseFloat(d);
-  if(!isNaN(n) && n > 0) return n;
-  var s = String(d).trim();
-  if(!s) return 0;
-  var dt = new Date(s);
-  return isNaN(dt.getTime()) ? 0 : dt.getTime();
-}
-
-function EVL_calcHours(startDate, endDate){
+function EVL_calcHours(){
   if(!EVL_timeRows.length) return 0;
-  var startNum = EVL_dateNumGlobal(startDate||'');
-  var endNum   = EVL_dateNumGlobal(endDate||'');
   var timeKeys = Object.keys(EVL_timeRows[0]);
   var errEl = document.getElementById('evl-error');
   var hoursKey = null;
@@ -5078,33 +4989,9 @@ function EVL_calcHours(startDate, endDate){
     return 0;
   }
   var total = 0;
-  // Find the Rpt Dt date column to filter rows to this position's period
-  var dateKey = null;
-  var dateAliases = ['Rpt Dt','Rpt Date','Report Date','Work Date','Pay Period End',
-                     'Pay Period Begin','Earnings End Date','Date','Pay Date'];
-  for(var di=0; di<dateAliases.length; di++){
-    if(EVL_timeRows[0].hasOwnProperty(dateAliases[di])){ dateKey = dateAliases[di]; break; }
-  }
-  if(!dateKey){
-    dateKey = timeKeys.find(function(k){
-      var n = k.toLowerCase();
-      return n.indexOf('date')>=0 || n==='rpt dt' || n.endsWith(' dt');
-    }) || null;
-  }
-
-  var total = 0;
-  EVL_timeRows.forEach(function(r){
-    // Filter to rows within this position's period (startDate inclusive, endDate inclusive)
-    if(dateKey && startNum > 0 && endNum > 0){
-      var rowDateNum = EVL_dateNumGlobal(r[dateKey]);
-      if(rowDateNum < startNum || rowDateNum > endNum) return;
-    }
-    total += parseFloat(r[hoursKey]||0)||0;
-  });
+  EVL_timeRows.forEach(function(r){ total += parseFloat(r[hoursKey]||0)||0; });
   total = Math.round(total * 100) / 100;
-  // Only show an error if no time rows exist at all — a total of 0 within a date-filtered
-  // period is valid (e.g. the only time row falls outside the position's dates).
-  if(total === 0 && errEl && !dateKey && EVL_timeRows.length > 0){
+  if(total === 0 && errEl){
     errEl.textContent = 'Hours column "' + hoursKey + '" found but total is 0. Sample value: ' + JSON.stringify(EVL_timeRows[0][hoursKey]);
   }
   return total;
@@ -5207,19 +5094,8 @@ function EVL_download(){
       if(String(p.emplType||'').trim() === 'Hourly') hasHourly = true;
       else if(String(p.position||'').toLowerCase().indexOf('professor') >= 0 || String(p.position||'').toLowerCase().indexOf('postdoctoral') >= 0){ benefit = '*'; hasStarNote = true; }
       var hrs = String(p.emplType||'').trim() === 'Hourly' ? '***' : (p.hoursPerWeek ? Number(p.hoursPerWeek).toFixed(2) : '');
-      var freqLbl = String(p.compFreq||'').replace(/\bDefault\b/i,'').replace(/\bNA\b/,'').trim();
-      if(/annual/i.test(p.compFreq)) freqLbl = 'year';
-      else if(/hourly/i.test(p.compFreq)) freqLbl = '';
-      else if(/monthly/i.test(p.compFreq)) freqLbl = 'month';
-      var pay = p.compRate
-        ? (String(p.emplType||'').trim() === 'Hourly' || /hourly/i.test(p.compFreq)
-            ? '$'+Number(p.compRate).toFixed(2)+'/hr'
-            : '$'+Number(p.compRate).toFixed(2)+(freqLbl ? '/'+freqLbl : ''))
-        : '';
-      var hpwW = parseFloat(p.hoursPerWeek) || 0;
-      var empSt = (String(p.emplType||'').trim() === 'Hourly' || (hpwW > 0 && hpwW < 30))
-        ? 'Part-Time' : (p.employmentStatus||'');
-      return [p.position||'', p.noc||'', p.faculty||'', p.department||'', empSt,
+      var pay = p.compRate ? ('$' + Number(p.compRate).toFixed(2) + (p.compFreq === 'Hourly' ? '/hr' : '/' + (p.compFreq||''))) : '';
+      return [p.position||'', p.noc||'', p.faculty||'', p.department||'', p.employmentStatus||'',
               hrs, EVL_formatDate(p.startDate), EVL_formatDate(p.endDate), pay, benefit];
     });
 
@@ -5287,7 +5163,7 @@ function EVL_download(){
     }
     if(hasHourly){
       EVL_periods.filter(function(p){ return String(p.emplType||'').trim() === 'Hourly'; }).forEach(function(p){
-        var totalHours = EVL_calcHours(p.startDate, p.endDate);
+        var totalHours = EVL_calcHours();
         var periodText = p.endDate
           ? 'For the period of ' + EVL_formatDate(p.startDate) + ' to ' + EVL_formatDate(p.endDate)
           : 'Since ' + EVL_formatDate(p.startDate);
