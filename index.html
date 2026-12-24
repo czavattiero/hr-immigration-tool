@@ -1721,7 +1721,7 @@ var RULES = null;            // the rules (questions, paragraphs, lists, documen
 var answers = {};            // answers in the question form, by question id
 var RULES_KEY = 'rules_v3', HISTORY_KEY = 'rules_v3_history';
 var RULES_LOCAL = 'intake_rules_v3_local', LIB_KEY = 'intake_lib_v2';
-var _lastRulesJson = null, _lastLibJson = null, _pendingSave = false, _pollTimer = null;
+var _lastRulesJson = null, _lastLibJson = null, _pendingSave = false, _rulesPoller = null;
 var _saveTimer = null, _libSaveTimer = null, _historyTakenThisSession = false, _savedRulesJson = null;
 var OLD_EDITOR_CHANGED = false;
 
@@ -1774,19 +1774,43 @@ function loadData(){
       renderIntake();
       if(editorUnlocked && typeof renderEditor === 'function') renderEditor();
       setSpStatus(true);
+      _loadRetryMs = 10000;
       startPolling();
     });
   }).catch(function(e){
     console.warn('Supabase load failed:', e);
     setSpStatus(false);
-    setTimeout(loadData, 10000);
+    /* Retry, waiting longer each time (10 s, 20 s, 40 s ... up to 10 min). */
+    setTimeout(loadData, _loadRetryMs);
+    _loadRetryMs = Math.min(_loadRetryMs * 2, POLL_MAX_MS);
   });
 }
 
+/* ===== POLLING =====
+   Each open page checks Supabase for edits made by another editor. To keep a forgotten
+   tab from flooding the database: check once a minute, pause while the tab is hidden
+   (check once right away when it comes back), and wait longer after each failure. */
+var POLL_MS = 60000, POLL_MAX_MS = 600000;
+function makePoller(check){
+  var timer = null, delay = POLL_MS, running = false, inFlight = false;
+  function schedule(ms){ clearTimeout(timer); timer = running && !document.hidden ? setTimeout(tick, ms) : null; }
+  function tick(){
+    if(!running || document.hidden || inFlight) return;
+    inFlight = true;
+    Promise.resolve().then(check).then(function(){ delay = POLL_MS; }, function(){ delay = Math.min(delay * 2, POLL_MAX_MS); })
+      .then(function(){ inFlight = false; schedule(delay); });
+  }
+  document.addEventListener('visibilitychange', function(){
+    if(!running) return;
+    if(document.hidden){ clearTimeout(timer); timer = null; } else { schedule(0); }
+  });
+  return { start: function(){ running = true; delay = POLL_MS; schedule(POLL_MS); } };
+}
+var _loadRetryMs = 10000;
+
 function startPolling(){
-  clearInterval(_pollTimer);
-  _pollTimer = setInterval(function(){
-    sbReadKeys([RULES_KEY, 'library']).then(function(rows){
+  if(!_rulesPoller) _rulesPoller = makePoller(function(){
+    return sbReadKeys([RULES_KEY, 'library']).then(function(rows){
       var rv = rows.find(function(x){ return x.title === RULES_KEY; });
       var li = rows.find(function(x){ return x.title === 'library'; });
       var changed = false;
@@ -1802,8 +1826,9 @@ function startPolling(){
         if(editorUnlocked && typeof renderEditor === 'function' && !RXE_isTyping()) renderEditor();
       }
       setSpStatus(true);
-    }).catch(function(){ setSpStatus(false); });
-  }, 10000);
+    }).catch(function(e){ setSpStatus(false); throw e; });
+  });
+  _rulesPoller.start();
 }
 
 function setSpStatus(online){
@@ -3045,13 +3070,13 @@ var FAQ_DATA=[];
 var FAQ_SEARCH_TERM='';
 var FAQ_SAVE_TIMER=null;
 var FAQ_LAST_HASH=null;
-var FAQ_POLL_TIMER=null;
+var FAQ_POLLER=null;
 
 /* ── Supabase helpers ── */
 function sbReadKey(key){
   return fetch(SB_URL+'/rest/v1/'+SB_TABLE+'?select=title,content&title=eq.'+encodeURIComponent(key),{
     headers:Object.assign({},SB_HDRS,{'Cache-Control':'no-cache'})
-  }).then(function(r){return r.json();}).then(function(rows){return rows&&rows[0]?rows[0]:null;});
+  }).then(function(r){if(!r.ok)throw new Error('Read failed '+r.status);return r.json();}).then(function(rows){return rows&&rows[0]?rows[0]:null;});
 }
 function sbWriteKey(key,value){
   return fetch(SB_URL+'/rest/v1/'+SB_TABLE,{
@@ -3080,7 +3105,7 @@ function FAQ_load(){
       }catch(e){}
     }
     FAQ_render();FAQ_startPolling();
-  }).catch(function(){FAQ_render();});
+  }).catch(function(){FAQ_render();FAQ_startPolling();});
 }
 function FAQ_save(){
   clearTimeout(FAQ_SAVE_TIMER);
@@ -3092,9 +3117,8 @@ function FAQ_save(){
   },1500);
 }
 function FAQ_startPolling(){
-  clearInterval(FAQ_POLL_TIMER);
-  FAQ_POLL_TIMER=setInterval(function(){
-    sbReadKey('faq_data').then(function(row){
+  if(!FAQ_POLLER) FAQ_POLLER=makePoller(function(){
+    return sbReadKey('faq_data').then(function(row){
       if(!row||!row.content)return;
       var h=row.content.length+'_'+row.content.substring(0,50);
       if(h!==FAQ_LAST_HASH){
@@ -3103,7 +3127,8 @@ function FAQ_startPolling(){
           showToast('FAQ updated by another editor');}}catch(e){}
       }
     });
-  },10000);
+  });
+  FAQ_POLLER.start();
 }
 
 /* ── ID generators ── */
